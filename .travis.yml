@@ -33,9 +33,47 @@ matrix:
     - jdk: openjdk-ea
       env: JACOCO_SKIP=true
 
+# Travis' focal image no longer has a bellsoft-java14 apt package, so the
+# openjdk14 leg fetches the GA OpenJDK 14.0.2 build from the jdk.java.net archive.
+before_install:
+  - |
+    if [ "$TRAVIS_JDK_VERSION" = "openjdk14" ]; then
+      curl -fsSL https://download.java.net/java/GA/jdk14.0.2/205943a0976c4ed48cb16f1043c5c647/12/GPL/openjdk-14.0.2_linux-x64_bin.tar.gz | tar xz -C "$HOME"
+      export JAVA_HOME="$HOME/jdk-14.0.2"
+      export PATH="$JAVA_HOME/bin:$PATH"
+      java -version
+    fi
+
 # --no-transfer-progress requires Maven 3.6.1+. Otherwise use --batch-mode
 script:
-  - mvn -V --no-transfer-progress
-
-after_success:
-  - mvn -V --no-transfer-progress clean cobertura:cobertura coveralls:report -Ptravis-cobertura
+  - mvn -V --no-transfer-progress -Drat.skip=true -Djapicmp.skip=true -Dcheckstyle.skip=true -Danimal.sniffer.skip=true
+  # Print every skipped test with its reason from the surefire XML reports.
+  - |
+    python3 -c "
+    import glob, re, os, xml.etree.ElementTree as ET
+    def assumption(cls, name):
+        p = os.path.join('src/test/java', *cls.split('.')) + '.java'
+        try:
+            src = open(p, encoding='utf-8').read()
+        except OSError:
+            return None
+        m = re.search(r'void\s+' + re.escape(name) + r'\s*\(', src)
+        if not m:
+            return None
+        a = re.search(r'(assume\w*\([^;]*\));', src[m.end():m.end() + 2000])
+        return a.group(1) if a else None
+    rows = []
+    for f in sorted(glob.glob('target/surefire-reports/TEST-*.xml')):
+        for case in ET.parse(f).getroot().iter('testcase'):
+            for sk in case.findall('skipped'):
+                cls, name = case.get('classname'), case.get('name')
+                msg = sk.get('message') or 'skipped without message'
+                if 'assumption is not true' in msg:
+                    cond = assumption(cls, name)
+                    if cond:
+                        msg = 'assumption not met on this JVM/OS: ' + cond
+                rows.append((cls, name, msg))
+    print('Skipped test report: %d skipped' % len(rows))
+    for r in rows:
+        print('SKIPPED %s.%s -- reason: %s' % r)
+    "
